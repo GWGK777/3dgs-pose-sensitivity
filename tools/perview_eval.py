@@ -24,11 +24,14 @@ import numpy as np
 def load_cams(model_dir):
     with open(os.path.join(model_dir, "cameras.json"), "r", encoding="utf-8") as f:
         raw = json.load(f)
+    # 3DGS writes rotation = camera-to-world (i.e. world2cam.T) and position =
+    # camera centre. Flip it back to the COLMAP convention (world -> camera,
+    # centre) so the two pose sets are compared in the same frame.
     cams = {}
     for c in raw:
-        R = np.array(c["rotation"], dtype=np.float64).reshape(3, 3)
-        t = np.array(c["position"], dtype=np.float64).reshape(3)
-        cams[c["img_name"]] = (R, t)
+        R = np.array(c["rotation"], dtype=np.float64).reshape(3, 3).T
+        C = np.array(c["position"], dtype=np.float64).reshape(3)
+        cams[c["img_name"]] = (R, C)
     return cams
 
 
