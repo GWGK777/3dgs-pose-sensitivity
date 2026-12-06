@@ -117,4 +117,22 @@ dir1_retrain.py    方向 1：带噪位姿重训
 fig_both.py        核心结论图
 figures/           图（pose_curve_both / w9_prune_compare / w9_endside / pose_heat）
 results/           实测原始数据（csv / json）
+report/            完整实验报告（report.md 源码 / report.pdf 排版版 / figures 图表源）
 ```
+
+## 7. 完整实验报告（12 页）
+
+仓库里的代码与数据对应一份完整的实验报告，写清了每个数字的来历、走过的弯路和不能宣传的边界：
+
+- [`report/report.pdf`](report/report.pdf) — 排版版（12 页，含 3 张图、20+ 张表）
+- [`report/report.md`](report/report.md) — Markdown 源
+- [`report/figures/`](report/figures) — 图表源文件
+
+报告结构：实验设置 → 结果（9 次运行）→ 重复实验与噪声 → 四个结论 → 传导率 → 逐视角归因 →
+局限 → 踩过的 7 个坑 → 噪声基线 → 方向 1 重训 → 端侧可行性与剪枝 → 简历/面试的边界。
+
+三句话摘要：
+
+1. 把 3DGS 的训练位姿从 COLMAP 换成 VGGT，PSNR 17.48 → 13.06（−4.42 dB）；BA 精化只能补回约 0.5 dB。
+2. 建好的模型对位姿敏感：旋转 1° 掉 3.13 dB、平移 1 cm 掉 0.30 dB（方向 2，免训练）。
+3. 训练位姿本身带误差时（方向 1），重训能补回 2.3–2.4 dB，但补偿量恒定，且 ≤0.5° 时没有收益。
