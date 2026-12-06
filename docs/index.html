@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3DGS 从零实现与位姿敏感性分析 · 高珂</title>
+<style>
+:root{--ink:#1a1a1a;--blue:#1F3B73;--accent:#1D4ED8;--gray:#5b6472;--line:#e3e7ee;--bg:#ffffff;}
+*{box-sizing:border-box;}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;}
+.wrap{max-width:900px;margin:0 auto;padding:0 24px;}
+header{padding:64px 0 36px;border-bottom:1px solid var(--line);}
+h1{font-size:34px;line-height:1.25;margin:0 0 12px;color:var(--blue);letter-spacing:.3px;}
+.sub{color:var(--gray);font-size:16px;margin:0 0 22px;}
+.meta{color:var(--gray);font-size:14px;}
+.btns{margin-top:22px;display:flex;gap:12px;flex-wrap:wrap;}
+.btn{display:inline-block;padding:9px 18px;border-radius:6px;font-size:14px;text-decoration:none;border:1px solid var(--blue);color:var(--blue);transition:.15s;}
+.btn:hover{background:var(--blue);color:#fff;}
+.btn.primary{background:var(--blue);color:#fff;}
+.btn.primary:hover{background:var(--accent);border-color:var(--accent);}
+section{padding:40px 0;border-bottom:1px solid var(--line);}
+h2{font-size:22px;margin:0 0 18px;color:var(--blue);}
+h2 .n{color:var(--accent);margin-right:8px;font-variant-numeric:tabular-nums;}
+h3{font-size:17px;margin:26px 0 10px;}
+p{margin:10px 0;}
+blockquote{margin:0;padding:16px 20px;background:#F7F9FC;border-left:4px solid var(--accent);color:#26303f;font-size:16px;}
+figure{margin:26px 0;}
+figure img{width:100%;border:1px solid var(--line);border-radius:4px;display:block;}
+figcaption{color:var(--gray);font-size:13.5px;margin-top:8px;}
+table{width:100%;border-collapse:collapse;font-size:14.5px;margin:14px 0;}
+th,td{border:1px solid var(--line);padding:8px 11px;text-align:left;}
+th{background:#F2F5FA;font-weight:600;color:var(--blue);}
+td.num{font-variant-numeric:tabular-nums;}
+code{background:#F4F6F9;padding:1px 5px;border-radius:3px;font-family:Consolas,monospace;font-size:13.5px;}
+pre{background:#1e2430;color:#e6e9ef;padding:16px 18px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6;}
+pre code{background:none;color:inherit;padding:0;}
+ul{padding-left:22px;}li{margin:6px 0;}
+.honest{background:#FFF8F0;border:1px solid #F0D6B8;border-radius:6px;padding:18px 22px;}
+.honest h2{color:#8a5a1e;}
+.honest li{margin:8px 0;color:#3f3326;}
+footer{padding:34px 0 60px;color:var(--gray);font-size:14px;}
+footer a{color:var(--accent);text-decoration:none;}
+@media (max-width:640px){h1{font-size:26px}header{padding:40px 0 26px}section{padding:30px 0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>3DGS 从零实现与位姿敏感性分析</h1>
+  <p class="sub">不用官方 CUDA 光栅化器，用纯 PyTorch 从零写出 3D Gaussian Splatting 的前向与训练循环（279 行），<br>然后用它回答一个问题：<strong>SLAM 前端给出的位姿不准时，重建还能剩多少？</strong></p>
+  <div class="meta">高珂 · 北京邮电大学 电子科学与技术 · 2026-12</div>
+  <div class="btns">
+    <a class="btn primary" href="https://github.com/GWGK777/3dgs-pose-sensitivity">GitHub 源码</a>
+    <a class="btn" href="https://github.com/GWGK777/3dgs-pose-sensitivity/blob/main/report/report.pdf">实验报告（12 页 PDF）</a>
+    <a class="btn" href="https://github.com/GWGK777/3dgs-pose-sensitivity/blob/main/README.md">README</a>
+  </div>
+</header>
+
+<section>
+  <blockquote>把 3DGS 的训练位姿从 COLMAP 换成 VGGT，PSNR 从 17.48 掉到 13.06（−4.42 dB）；<br>对 VGGT 位姿做一次全局 BA，只能补回约 0.5 dB。<br><strong>位姿精度的提升不会等比例转化为重建质量。</strong></blockquote>
+</section>
+
+<section>
+  <h2><span class="n">01</span>两个方向，两条曲线</h2>
+  <p>同一组实验拆成两半，回答两个不同的问题：</p>
+  <table>
+    <tr><th></th><th>方向 2 · 免训练</th><th>方向 1 · 重训</th></tr>
+    <tr><td>训练用</td><td>真值位姿</td><td>带误差的位姿（每帧独立）</td></tr>
+    <tr><td>测试用</td><td>扰动后的位姿</td><td>真值位姿</td></tr>
+    <tr><td>回答</td><td>建好的模型有多脆（敏感度上界）</td><td>真实重建质量能有多好</td></tr>
+    <tr><td>代价</td><td>训一次 + 渲染 N 次</td><td>每档强度重训一次</td></tr>
+  </table>
+  <figure>
+    <img src="figures/pose_curve_both.png" alt="方向 1 与方向 2 的对照曲线">
+    <figcaption>左：绝对 PSNR；右：相对各自基线的落差。方向 2 陡（4° 掉 9.00 dB），方向 1 平（4° 只掉 6.59 dB）——训练能吸收一部分，但吸收量恒定。</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2><span class="n">02</span>关键数字</h2>
+  <table>
+    <tr><th>观察</th><th>数字</th><th>出处</th></tr>
+    <tr><td>建好的模型，测试位姿转 1°</td><td class="num">−3.13 dB</td><td>方向 2（基线 19.85）</td></tr>
+    <tr><td>测试位姿平移 1 cm</td><td class="num">−0.30 dB</td><td>方向 2</td></tr>
+    <tr><td>训练位姿带 2° / 4° 误差后重训，净补偿</td><td class="num">+2.30 / +2.42 dB</td><td>方向 1</td></tr>
+    <tr><td>训练位姿误差 ≤0.5° 时重训的收益</td><td class="num">≈0（无收益）</td><td>方向 1</td></tr>
+    <tr><td>真实场景（kitchen 25 图）：COLMAP → VGGT</td><td class="num">17.48 → 13.06</td><td>官方 3DGS / 30k 迭代</td></tr>
+    <tr><td>VGGT 位姿做全局 BA 后</td><td class="num">+0.45 → 13.51</td><td>锁内参；放开内参反降 0.92</td></tr>
+    <tr><td>BA 用 COLMAP 初值（r7）</td><td class="num">16.88</td><td>仍差 COLMAP 0.60 dB，但领先 VGGT-BA 3.4 dB</td></tr>
+  </table>
+  <p>那 3.4 dB 并不均匀：<strong>100% 来自 4 个测试视角里的 2 个</strong>。逐图拆开看，位姿最准的两张恰好是 r7 最差的两张，说明差的是<strong>点云与覆盖</strong>，不是位姿。</p>
+</section>
+
+<section>
+  <h2><span class="n">03</span>逐视角归因</h2>
+  <p>不做这一步，「+3.4 dB」就只是一个笼统的平均数。把每个测试视角的 PSNR 与它的位姿误差并排看，才能说清差在哪。</p>
+  <table>
+    <tr><th>测试视角</th><th>r7 PSNR</th><th>r5 PSNR</th><th>差</th><th>r7 旋转误差</th></tr>
+    <tr><td>00000（源图 00）</td><td class="num">13.32</td><td class="num">13.61</td><td class="num">−0.29</td><td class="num">0.086°</td></tr>
+    <tr><td>00001（源图 08）</td><td class="num">12.90</td><td class="num">14.01</td><td class="num">−1.11</td><td class="num">0.050°</td></tr>
+    <tr><td>00002（源图 16）</td><td class="num">22.32</td><td class="num">14.07</td><td class="num">+8.25</td><td class="num">0.168°</td></tr>
+    <tr><td>00003（源图 24）</td><td class="num">18.96</td><td class="num">12.36</td><td class="num">+6.60</td><td class="num">0.181°</td></tr>
+  </table>
+  <p>另做平移诊断（相位相关），8 组里有 6 组最优平移为 (0,0)，非零的两组增益 ≤0.11 dB——<strong>不是整体错位，是「该重建的地方没重建出来」</strong>。这一条把「位姿误差」从唯一的解释里排除了。</p>
+</section>
+
+<section>
+  <h2><span class="n">04</span>端侧：成本结构与剪枝</h2>
+  <p>同一个渲染器还用来量端侧代价。结论是「<strong>成本正比于高斯数 × 像素数</strong>」这个结构可迁移，<strong>绝对延迟不可迁移</strong>（纯 PyTorch、无 tile 分块）。</p>
+  <figure>
+    <img src="figures/w9_endside.png" alt="端侧三联图：延迟-高斯数、延迟-像素数、剪枝曲线">
+    <figcaption>三联：延迟随高斯数线性、随像素数线性、剪枝收益。</figcaption>
+  </figure>
+  <p>剪枝的甜点取决于场景冗余度：过参数化的合成场景剪到 30% 只掉 0.17 dB，而欠拟合的 scene40（2,027 高斯）剪到 50% 就掉 3.20 dB。所以正确顺序不是「先剪后训」，而是<strong>先训到过参数化，再剪，再短时间重训恢复</strong>。</p>
+  <figure>
+    <img src="figures/w9_prune_compare.png" alt="剪枝曲线：合成场景 vs 真图">
+    <figcaption>左：两个场景的绝对 PSNR；右：各自相对 100% 的落差。</figcaption>
+  </figure>
+</section>
+
+<section class="honest">
+  <h2>边界（不能宣传的部分）</h2>
+  <ul>
+    <li>渲染器是<strong>逐像素纯 PyTorch</strong>，没有 tile 级并行、没有视锥剔除。2.04 s/帧（318k 高斯）<strong>不能读作「3DGS 不能实时」</strong>，只能读作成本结构是线性的、端侧必须剪枝。</li>
+    <li>位姿扰动实验在 <strong>64×64 合成场景</strong>（棋盘球，28 视角）上做；绝对值不能与 777×518 的真实场景横向比较，<strong>跨场景 PSNR 不可比</strong>。</li>
+    <li>方向 1 的共模对照只跑了 2° 一根随机轴，是<strong>单点对照</strong>，不能当成完整曲线。</li>
+    <li>逐视角归因只有 <strong>n=4</strong> 个测试视角，Pearson 相关不能当统计结论，只能当机制提示。</li>
+    <li>COLMAP 自身重跑就有约 <strong>0.13°</strong> 的抖动（RANSAC 随机性），所以「BA 精化到 0.285°」只能说接近参考噪声的两倍，不能当绝对精度。</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">05</span>复现</h2>
+  <pre><code>pip install -r requirements.txt
+
+python train.py          # 训练 1200 迭代，约 78 s
+python pose_sweep.py     # 方向 2：11 档位姿扰动，约 3 s
+python dir1_retrain.py   # 方向 1：6 档重训 + 1 组共模对照，约 9 min
+python fig_both.py       # 出结论图</code></pre>
+  <p>完整的实验记录（9 次运行、重复实验、7 个踩过的坑、方向 1 重训、端侧测量）见 <a href="https://github.com/GWGK777/3dgs-pose-sensitivity/blob/main/report/report.pdf">实验报告 PDF</a>。</p>
+</section>
+
+<footer>
+  <p>代码与报告：<a href="https://github.com/GWGK777/3dgs-pose-sensitivity">github.com/GWGK777/3dgs-pose-sensitivity</a> · 最后更新 2026-12-06</p>
+</footer>
+
+</div>
+</body>
+</html>
